@@ -38,3 +38,11 @@ jobs:
           
           echo "Done!"
           ls -lh output.mkv
+
+      - name: Upload to Gofile
+        run: |
+          echo "Fetching Gofile server..."
+          server=$(curl -s https://api.gofile.io/servers | jq -r '.data.servers[0].name')
+          echo "Uploading to $server.gofile.io..."
+          res=$(curl -s -F "file=@output.mkv" https://$server.gofile.io/contents/uploadfile)
+          echo "$res" | jq -r '.data.downloadPage'

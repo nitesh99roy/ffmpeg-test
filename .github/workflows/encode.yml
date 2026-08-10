@@ -9,14 +9,8 @@ jobs:
     steps:
       - name: Setup Tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y aria2
-          echo "Downloading Optimized FFmpeg Build..."
-          wget -q https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
-          tar -xf ffmpeg-master-latest-linux64-gpl.tar.xz
-          sudo mv ffmpeg-master-latest-linux64-gpl/bin/ffmpeg /usr/local/bin/
-          sudo mv ffmpeg-master-latest-linux64-gpl/bin/ffprobe /usr/local/bin/
-          ffmpeg -version
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg aria2
 
       - name: Download File
         run: |

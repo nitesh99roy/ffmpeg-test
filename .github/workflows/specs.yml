@@ -1,0 +1,25 @@
+name: Specs Check
+
+on:
+  workflow_dispatch:
+
+jobs:
+  specs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: CPU Info
+        run: |
+          echo '=== CPU ==='
+          lscpu
+          echo ''
+          echo '=== RAM ==='
+          free -h
+          echo ''
+          echo '=== DISK ==='
+          df -h /
+          echo ''
+          echo '=== OS ==='
+          cat /etc/os-release | head -5
+          echo ''
+          echo '=== NPROC ==='
+          nproc

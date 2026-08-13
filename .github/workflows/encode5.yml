@@ -1,0 +1,110 @@
+name: Five Output Encode
+
+on:
+  workflow_dispatch:
+
+jobs:
+  encode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Setup Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg aria2 jq
+
+      - name: Download Source
+        run: |
+          aria2c -x 16 -s 16 -d . -o input.mkv "https://vd1.ywou.site/download/1fyX1ncqt2rlzDG1G4uQEOwpvKxHPugUS?expires=1786646480&sig=JmMgM50JO3yjV2ReNDtzHGpgm4NOyDj9aXJPs6XFm8g"
+          ls -lh input.mkv
+
+      - name: Detect Crop
+        run: |
+          echo "Detecting black bars..."
+          CROP=$(ffmpeg -hide_banner -ss 0 -t 90 -i input.mkv -map 0:v:0 -an -sn -dn \
+            -vf "cropdetect=limit=24:round=2:reset=0" -f null - 2>&1 | \
+            grep -oP 'crop=\d+:\d+:\d+:\d+' | sort | uniq -c | sort -rn | head -1 | awk '{print $2}')
+          
+          if [ -n "$CROP" ]; then
+            echo "Detected: $CROP"
+            echo "CROP_FILTER=$CROP," >> $GITHUB_ENV
+          else
+            echo "No crop needed"
+            echo "CROP_FILTER=" >> $GITHUB_ENV
+          fi
+
+      - name: Encode 5 Outputs
+        run: |
+          NPROC=$(nproc)
+          THREADS_PER=$((NPROC / 5))
+          [ "$THREADS_PER" -lt 1 ] && THREADS_PER=1
+          FILTER_THREADS=$((NPROC < 5 ? NPROC : 5))
+          
+          echo "CPU cores: $NPROC | Threads per encoder: $THREADS_PER"
+          echo "Starting 5-output encode..."
+          
+          ffmpeg -hide_banner -y -nostdin \
+            -filter_complex_threads $FILTER_THREADS \
+            -i input.mkv \
+            -filter_complex "
+              [0:v]${CROP_FILTER}split=5[b0][b1][b2][b3][b4];
+              [b0]scale=720:-2:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p[out0];
+              [b1]scale=1280:-2:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p[out1];
+              [b2]scale=1920:-2:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p[out2];
+              [b3]scale=1280:-2:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p10le[out3];
+              [b4]scale=1920:-2:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p10le[out4]
+            " \
+            -map "[out0]" -map 0:a? -map 0:s? \
+              -c:v libx264 -preset slow -profile:v high -pix_fmt yuv420p \
+              -threads $THREADS_PER -b:v 450k \
+              -bf 2 -refs 2 -sc_threshold 40 \
+              -x264-params "threads=$THREADS_PER:aq-mode=3:aq-strength=0.8:psy-rd=1.0,0.15:rc-lookahead=50:deblock=-1,-1" \
+              -c:a aac -b:a 60k -ac 1 -c:s copy -map_metadata 0 -map_chapters 0 \
+              out_480p.mkv \
+            -map "[out1]" -map 0:a? -map 0:s? \
+              -c:v libx264 -preset slow -profile:v high -pix_fmt yuv420p \
+              -threads $THREADS_PER -b:v 1200k \
+              -bf 2 -refs 2 -sc_threshold 40 \
+              -x264-params "threads=$THREADS_PER:aq-mode=3:aq-strength=0.8:psy-rd=1.0,0.15:rc-lookahead=50:deblock=-1,-1" \
+              -c:a aac -b:a 112k -c:s copy -map_metadata 0 -map_chapters 0 \
+              out_720p.mkv \
+            -map "[out2]" -map 0:a? -map 0:s? \
+              -c:v libx264 -preset slow -profile:v high -pix_fmt yuv420p \
+              -threads $THREADS_PER -b:v 2500k \
+              -bf 2 -refs 2 -sc_threshold 40 \
+              -x264-params "threads=$THREADS_PER:aq-mode=3:aq-strength=0.8:psy-rd=1.0,0.15:rc-lookahead=50:deblock=-1,-1" \
+              -c:a aac -b:a 256k -c:s copy -map_metadata 0 -map_chapters 0 \
+              out_1080p.mkv \
+            -map "[out3]" -map 0:a? -map 0:s? \
+              -c:v libx265 -preset slow -profile:v main10 -pix_fmt yuv420p10le \
+              -threads $THREADS_PER -b:v 800k -maxrate 1100k -bufsize 2400k \
+              -x265-params "pools=$THREADS_PER:frame-threads=1:aq-mode=3:aq-strength=0.8:rd=4:psy-rd=1.5:psy-rdoq=1.0:rdoq-level=1:deblock=-1,-1:ref=2:bframes=2:scenecut=40:rc-lookahead=40" \
+              -c:a aac -b:a 96k -c:s copy -map_metadata 0 -map_chapters 0 \
+              out_720p_10bit.mkv \
+            -map "[out4]" -map 0:a? -map 0:s? \
+              -c:v libx265 -preset slow -profile:v main10 -pix_fmt yuv420p10le \
+              -threads $THREADS_PER -b:v 1600k -maxrate 2000k -bufsize 4000k \
+              -x265-params "pools=$THREADS_PER:frame-threads=1:aq-mode=3:aq-strength=0.8:rd=4:psy-rd=1.5:psy-rdoq=1.0:rdoq-level=1:deblock=-1,-1:ref=2:bframes=2:scenecut=40:rc-lookahead=40" \
+              -c:a aac -b:a 160k -c:s copy -map_metadata 0 -map_chapters 0 \
+              out_1080p_10bit.mkv
+          
+          echo "=== Encode Complete ==="
+          ls -lh out_*.mkv
+
+      - name: Upload All to Gofile
+        run: |
+          echo "Fetching Gofile server..."
+          server=$(curl -s https://api.gofile.io/servers | jq -r '.data.servers[0].name')
+          echo "Using server: $server"
+          
+          for f in out_480p.mkv out_720p.mkv out_1080p.mkv out_720p_10bit.mkv out_1080p_10bit.mkv; do
+            if [ -f "$f" ]; then
+              echo ""
+              echo "Uploading $f ($(du -h $f | cut -f1))..."
+              res=$(curl -s -F "file=@$f" "https://$server.gofile.io/contents/uploadfile")
+              link=$(echo "$res" | jq -r '.data.downloadPage')
+              echo "  => $link"
+            else
+              echo "MISSING: $f"
+            fi
+          done

@@ -1,0 +1,124 @@
+name: Movie Encode 3-Output
+
+on:
+  workflow_dispatch:
+
+jobs:
+  encode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout (for watermark)
+        uses: actions/checkout@v4
+
+      - name: Setup Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg aria2 jq
+
+      - name: Download Source
+        run: |
+          aria2c -x 16 -s 16 -d . -o input.mkv "https://vd1.ywou.site/download/1b-_PNBMhrR0y9MX1lA62nDsj-RtX_zXX?expires=1786702667&sig=LgehflLCcBS6gzf_0GER-MjQY2Ff84IE8sN1aS89FYU"
+          ls -lh input.mkv
+          ls -lh watermark.png
+
+      - name: Detect Crop
+        run: |
+          echo "Detecting black bars..."
+          CROP=$(ffmpeg -hide_banner -ss 0 -t 90 -i input.mkv -map 0:v:0 -an -sn -dn \
+            -vf "cropdetect=limit=24:round=2:reset=0" -f null - 2>&1 | \
+            grep -oP 'crop=\d+:\d+:\d+:\d+' | sort | uniq -c | sort -rn | head -1 | awk '{print $2}')
+          
+          if [ -n "$CROP" ]; then
+            echo "Detected: $CROP"
+            echo "CROP_FILTER=$CROP," >> $GITHUB_ENV
+          else
+            echo "No crop needed"
+            echo "CROP_FILTER=" >> $GITHUB_ENV
+          fi
+          
+          # Get source dimensions for watermark scaling
+          DIMS=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 input.mkv)
+          SRC_W=$(echo $DIMS | cut -d',' -f1)
+          SRC_H=$(echo $DIMS | cut -d',' -f2)
+          echo "Source: ${SRC_W}x${SRC_H}"
+          echo "SRC_W=$SRC_W" >> $GITHUB_ENV
+          echo "SRC_H=$SRC_H" >> $GITHUB_ENV
+
+      - name: Encode 3 Outputs with Watermark
+        run: |
+          NPROC=$(nproc)
+          THREADS_PER=$((NPROC / 3))
+          [ "$THREADS_PER" -lt 1 ] && THREADS_PER=1
+          FILTER_THREADS=$((NPROC < 3 ? NPROC : 3))
+          
+          echo "CPU cores: $NPROC | Threads per encoder: $THREADS_PER"
+          echo "Outputs: 480p HEVC, 720p HEVC, 1080p H.264"
+          echo "Watermark: watermark.png"
+          echo "Starting 3-output encode..."
+          
+          # Calculate watermark widths (18% for 480p, 9% for 720p/1080p)
+          # 480p target width ~854, 9% of 720 = ~115, 9% of 1280 = ~115, 9% of 1920 = ~173
+          
+          ffmpeg -hide_banner -y -nostdin \
+            -filter_complex_threads $FILTER_THREADS \
+            -i input.mkv \
+            -loop 1 -i watermark.png \
+            -filter_complex "
+              [0:v]${CROP_FILTER}split=3[v0][v1][v2];
+              [1:v]format=rgba,split=3[wm0][wm1][wm2];
+              [v0]scale=-2:480:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p[s0];
+              [wm0]scale=iw*0.18:-1:flags=lanczos[sw0];
+              [s0][sw0]overlay=x=main_w-overlay_w:y=main_h-overlay_h:format=auto,format=yuv420p[out0];
+              [v1]scale=-2:720:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p[s1];
+              [wm1]scale=iw*0.09:-1:flags=lanczos[sw1];
+              [s1][sw1]overlay=x=main_w-overlay_w:y=main_h-overlay_h:format=auto,format=yuv420p[out1];
+              [v2]scale=-2:1080:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p[s2];
+              [wm2]scale=iw*0.09:-1:flags=lanczos[sw2];
+              [s2][sw2]overlay=x=main_w-overlay_w:y=main_h-overlay_h:format=auto,format=yuv420p[out2]
+            " \
+            -map "[out0]" -map 0:a? -map 0:s? \
+              -c:v libx265 -preset slow -profile:v main -pix_fmt yuv420p \
+              -threads $THREADS_PER \
+              -b:v 325k -minrate 250k -maxrate 450k -bufsize 900k \
+              -g 240 -bf 7 -refs 4 \
+              -x265-params "pools=$THREADS_PER:frame-threads=1:aq-mode=3:aq-strength=0.8:rd=4:psy-rd=1.5:psy-rdoq=1.0:rdoq-level=1:deblock=-1,-1:keyint=240:bframes=7:ref=4:scenecut=40:open-gop=0:rc-lookahead=40" \
+              -c:a aac -b:a 64k -ac 2 -c:s copy -map_metadata 0 -map_chapters 0 \
+              out_480p.mkv \
+            -map "[out1]" -map 0:a? -map 0:s? \
+              -c:v libx265 -preset slow -profile:v main -pix_fmt yuv420p \
+              -threads $THREADS_PER \
+              -b:v 700k -minrate 550k -maxrate 900k -bufsize 1800k \
+              -g 240 -bf 7 -refs 4 \
+              -x265-params "pools=$THREADS_PER:frame-threads=1:aq-mode=3:aq-strength=0.8:rd=4:psy-rd=1.5:psy-rdoq=1.0:rdoq-level=1:deblock=-1,-1:keyint=240:bframes=7:ref=4:scenecut=40:open-gop=0:rc-lookahead=40" \
+              -c:a aac -b:a 64k -ac 2 -c:s copy -map_metadata 0 -map_chapters 0 \
+              out_720p.mkv \
+            -map "[out2]" -map 0:a? -map 0:s? \
+              -c:v libx264 -preset slow -profile:v high -pix_fmt yuv420p \
+              -threads $THREADS_PER \
+              -b:v 1450k -minrate 1100k -maxrate 1750k -bufsize 3500k \
+              -g 240 -bf 7 -refs 4 \
+              -x264-params "threads=$THREADS_PER:aq-mode=3:aq-strength=0.8:psy-rd=1.0,0.15:rc-lookahead=50:deblock=-1,-1:scenecut=40:open-gop=0" \
+              -c:a aac -b:a 64k -ac 2 -c:s copy -map_metadata 0 -map_chapters 0 \
+              out_1080p.mkv
+          
+          echo "=== Encode Complete ==="
+          ls -lh out_*.mkv
+
+      - name: Upload All to Gofile
+        run: |
+          echo "Fetching Gofile server..."
+          server=$(curl -s https://api.gofile.io/servers | jq -r '.data.servers[0].name')
+          echo "Using server: $server"
+          
+          for f in out_480p.mkv out_720p.mkv out_1080p.mkv; do
+            if [ -f "$f" ]; then
+              echo ""
+              echo "Uploading $f ($(du -h $f | cut -f1))..."
+              res=$(curl -s -F "file=@$f" "https://$server.gofile.io/contents/uploadfile")
+              link=$(echo "$res" | jq -r '.data.downloadPage')
+              echo "  => $link"
+            else
+              echo "MISSING: $f"
+            fi
+          done

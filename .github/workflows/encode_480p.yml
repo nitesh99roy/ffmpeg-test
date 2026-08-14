@@ -3,6 +3,10 @@ name: 480p HEVC Encode
 on:
   workflow_dispatch:
 
+concurrency:
+  group: encode-480p
+  cancel-in-progress: false
+
 jobs:
   encode:
     runs-on: ubuntu-latest
@@ -46,7 +50,7 @@ jobs:
             -i input.mkv \
             -loop 1 -i watermark.png \
             -filter_complex "
-              [0:v]${CROP_FILTER}scale=-2:480:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p[scaled];
+              [0:v]$${CROP_FILTER}scale=-2:480:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p[scaled];
               [1:v]format=rgba,scale=iw*0.18:-1:flags=lanczos[wm];
               [scaled][wm]overlay=x=main_w-overlay_w:y=main_h-overlay_h:format=auto,format=yuv420p[out]
             " \

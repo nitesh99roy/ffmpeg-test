@@ -50,7 +50,7 @@ jobs:
             -i input.mkv \
             -loop 1 -i watermark.png \
             -filter_complex "
-              [0:v]$${CROP_FILTER}scale=-2:480:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p[scaled];
+              [0:v]${CROP_FILTER}scale=-2:480:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p[scaled];
               [1:v]format=rgba,scale=iw*0.18:-1:flags=lanczos[wm];
               [scaled][wm]overlay=x=main_w-overlay_w:y=main_h-overlay_h:format=auto,format=yuv420p[out]
             " \
@@ -61,6 +61,7 @@ jobs:
             -g 240 -bf 4 -refs 3 \
             -x265-params "pools=$NPROC:frame-threads=2:aq-mode=3:aq-strength=0.8:rd=3:psy-rd=1.5:psy-rdoq=0:rdoq-level=0:deblock=-1,-1:keyint=240:bframes=4:ref=3:scenecut=40:open-gop=0:rc-lookahead=25:no-sao=1:no-strong-intra-smoothing=1:limit-refs=3" \
             -c:a aac -b:a 64k -ac 2 -c:s copy -map_metadata 0 -map_chapters 0 \
+            -shortest \
             out_480p_optimized.mkv
           
           echo "=== Done ==="

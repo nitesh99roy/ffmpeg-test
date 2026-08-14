@@ -1,0 +1,70 @@
+name: 480p HEVC Optimized
+
+on:
+  workflow_dispatch:
+
+jobs:
+  encode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout (for watermark)
+        uses: actions/checkout@v4
+
+      - name: Setup Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg aria2 jq
+
+      - name: Download Source
+        run: |
+          aria2c -x 16 -s 16 -d . -o input.mkv "https://vd1.ywou.site/download/1b-_PNBMhrR0y9MX1lA62nDsj-RtX_zXX?expires=1786702667&sig=LgehflLCcBS6gzf_0GER-MjQY2Ff84IE8sN1aS89FYU"
+          ls -lh input.mkv
+          ls -lh watermark.png
+
+      - name: Detect Crop
+        run: |
+          CROP=$(ffmpeg -hide_banner -ss 0 -t 90 -i input.mkv -map 0:v:0 -an -sn -dn \
+            -vf "cropdetect=limit=24:round=2:reset=0" -f null - 2>&1 | \
+            grep -oP 'crop=\d+:\d+:\d+:\d+' | sort | uniq -c | sort -rn | head -1 | awk '{print $2}')
+          
+          if [ -n "$CROP" ]; then
+            echo "Detected: $CROP"
+            echo "CROP_FILTER=$CROP," >> $GITHUB_ENV
+          else
+            echo "No crop needed"
+            echo "CROP_FILTER=" >> $GITHUB_ENV
+          fi
+
+      - name: Encode 480p HEVC Optimized
+        run: |
+          NPROC=$(nproc)
+          echo "CPU cores: $NPROC"
+          echo "Output: 480p HEVC OPTIMIZED with watermark"
+          
+          ffmpeg -hide_banner -y -nostdin \
+            -i input.mkv \
+            -loop 1 -i watermark.png \
+            -filter_complex "
+              [0:v]${CROP_FILTER}scale=-2:480:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p[scaled];
+              [1:v]format=rgba,scale=iw*0.18:-1:flags=lanczos[wm];
+              [scaled][wm]overlay=x=main_w-overlay_w:y=main_h-overlay_h:format=auto,format=yuv420p[out]
+            " \
+            -map "[out]" -map 0:a? -map 0:s? \
+            -c:v libx265 -preset slow -profile:v main -pix_fmt yuv420p \
+            -threads $NPROC \
+            -b:v 325k -minrate 250k -maxrate 450k -bufsize 900k \
+            -g 240 -bf 4 -refs 3 \
+            -x265-params "pools=$NPROC:frame-threads=2:aq-mode=3:aq-strength=0.8:rd=3:psy-rd=1.5:psy-rdoq=0:rdoq-level=0:deblock=-1,-1:keyint=240:bframes=4:ref=3:scenecut=40:open-gop=0:rc-lookahead=25:no-sao=1:no-strong-intra-smoothing=1:limit-refs=3" \
+            -c:a aac -b:a 64k -ac 2 -c:s copy -map_metadata 0 -map_chapters 0 \
+            out_480p_optimized.mkv
+          
+          echo "=== Done ==="
+          ls -lh out_480p_optimized.mkv
+
+      - name: Upload to Gofile
+        run: |
+          server=$(curl -s https://api.gofile.io/servers | jq -r '.data.servers[0].name')
+          echo "Uploading out_480p_optimized.mkv to $server.gofile.io..."
+          res=$(curl -s -F "file=@out_480p_optimized.mkv" "https://$server.gofile.io/contents/uploadfile")
+          echo "$res" | jq -r '.data.downloadPage'

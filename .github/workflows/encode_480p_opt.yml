@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
-      - name: Checkout (for watermark)
+      - name: Checkout Repo
         uses: actions/checkout@v4
 
       - name: Setup Tools
@@ -28,77 +28,20 @@ jobs:
 
       - name: Smart Crop Detection
         run: |
-          python3 -c '
-import subprocess, re, json, os
-from collections import Counter
-
-try:
-    probe = json.loads(subprocess.check_output([
-        "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=width,height,duration",
-        "-show_entries", "format=duration",
-        "-of", "json", "input.mkv"
-    ]).decode())
-
-    stream = probe["streams"][0]
-    src_w = int(stream["width"])
-    src_h = int(stream["height"])
-    duration = float(stream.get("duration") or probe.get("format", {}).get("duration") or 3600)
-
-    # Sample 5 active movie points (15%, 30%, 50%, 70%, 85%) avoiding opening/ending credits
-    sample_times = [duration * p for p in [0.15, 0.30, 0.50, 0.70, 0.85]]
-    crops = []
-
-    for t in sample_times:
-        cmd = [
-            "ffmpeg", "-hide_banner", "-ss", str(int(t)), "-t", "15",
-            "-i", "input.mkv", "-map", "0:v:0", "-an", "-sn", "-dn",
-            "-vf", "cropdetect=limit=24:round=2:reset=0", "-f", "null", "-"
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        matches = re.findall(r"crop=(\d+):(\d+):(\d+):(\d+)", res.stderr)
-        crops.extend(matches)
-
-    crop_filter = ""
-    if crops:
-        (cw, ch, cx, cy), count = Counter(crops).most_common(1)[0]
-        cw, ch, cx, cy = int(cw), int(ch), int(cx), int(cy)
-        print(f"Source size: {src_w}x{src_h}, Detected raw crop: crop={cw}:{ch}:{cx}:{cy} ({count} samples)")
-
-        # 1. Ignore if cropped size is virtually the same as source
-        if (src_w - cw) <= 16 and (src_h - ch) <= 16:
-            crop_filter = ""
-        # 2. Side-pillarbox guard: ignore small side crops (opening logos / dark edges)
-        elif (src_w - cw) <= (src_w * 0.10) and (src_h - ch) <= 16:
-            print("Ignoring minor horizontal crop (false pillarbox)")
-            crop_filter = ""
-        else:
-            # If only top/bottom letterbox, keep full width
-            if (src_w - cw) <= 32:
-                cw = src_w
-                cx = 0
-            crop_filter = f"crop={cw}:{ch}:{cx}:{cy}"
-
-    print(f"Final Crop Filter: {crop_filter if crop_filter else 'None (Full Frame)'}")
-    with open(os.environ["GITHUB_ENV"], "a") as env:
-        env.write(f"CROP_FILTER={crop_filter},\n" if crop_filter else "CROP_FILTER=\n")
-except Exception as e:
-    print(f"Crop detection fallback to full frame: {e}")
-    with open(os.environ["GITHUB_ENV"], "a") as env:
-        env.write("CROP_FILTER=\n")
-'
+          python3 crop_detect.py
 
       - name: Encode 480p HEVC Optimized
         run: |
           NPROC=$(nproc)
           echo "CPU cores: $NPROC"
+          echo "Crop filter: '${{ env.CROP_FILTER }}'"
           echo "Output: 480p HEVC OPTIMIZED with watermark"
           
           ffmpeg -hide_banner -y -nostdin \
             -i input.mkv \
             -i watermark.png \
             -filter_complex "
-              [0:v]${CROP_FILTER}scale=-2:480:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p[scaled];
+              [0:v]${{ env.CROP_FILTER }}scale=-2:480:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1,format=yuv420p[scaled];
               [1:v]format=rgba,scale=iw*0.18:-1:flags=lanczos[wm];
               [scaled][wm]overlay=x=main_w-overlay_w:y=main_h-overlay_h:eof_action=repeat:format=auto,format=yuv420p[out]
             " \
